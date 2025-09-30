@@ -2,6 +2,7 @@ import asyncio
 import sys
 import os
 import zipfile
+import re
 from playwright.async_api import async_playwright
 import datetime
 
@@ -19,7 +20,7 @@ async def generate_image(browser, title_text, content_text, output_filename):
     # Use page.evaluate with arguments to safely set text content
     await page.evaluate('''(args) => {
         document.getElementById("title").textContent = args.title;
-        document.getElementById("content").textContent = args.content;
+        document.getElementById("content").innerHTML = args.content;
     }''', {'title': title_text, 'content': content_text})
 
     container = await page.query_selector('.container')
@@ -88,30 +89,75 @@ async def main():
                 full_content = "\n".join(lines[1:]).strip()
                 
                 def split_text(text, max_len=300):
+                    paragraphs = [p.strip() for p in re.split(r'\n\s*\n', text) if p.strip()]
+                    
                     pages = []
-                    while len(text) > max_len:
-                        split_pos = -1
-                        for i in range(max_len - 1, 0, -1):
-                            if text[i] in '。.\n':
-                                split_pos = i + 1
-                                break
+                    current_normal_content = ""
+
+                    for para in paragraphs:
+                        is_special = ':' in para or '：' in para
+
+                        if is_special:
+                            if current_normal_content:
+                                pages.append(current_normal_content.strip())
+                                current_normal_content = ""
+                            
+                            if len(para) > max_len:
+                                temp_para = para
+                                while len(temp_para) > 0:
+                                    split_pos = -1
+                                    if len(temp_para) > max_len:
+                                        try:
+                                            split_pos = temp_para.rindex('。', 0, max_len) + 1
+                                        except ValueError:
+                                            split_pos = max_len
+                                    else:
+                                        split_pos = len(temp_para)
+
+                                    pages.append(temp_para[:split_pos].strip())
+                                    temp_para = temp_para[split_pos:]
+                            else:
+                                pages.append(para)
+                        else: # Normal paragraph
+                            if not current_normal_content:
+                                current_normal_content = para
+                            elif len(current_normal_content) + len(para) + 2 < max_len: # +2 for \n\n
+                                current_normal_content += "\n\n" + para
+                            else:
+                                pages.append(current_normal_content.strip())
+                                current_normal_content = para
+                    
+                    if current_normal_content:
+                        pages.append(current_normal_content.strip())
                         
-                        if split_pos != -1:
-                            pages.append(text[:split_pos].strip())
-                            text = text[split_pos:]
-                        else:
-                            pages.append(text[:max_len].strip())
-                            text = text[max_len:]
-                    
-                    if text.strip():
-                        pages.append(text.strip())
-                    
                     return [p for p in pages if p]
 
                 pages_content = split_text(full_content)
 
             print(f"Found title: '{main_title}'")
             print(f"Found {len(pages_content)} pages of content to generate.")
+
+            def format_text_for_html(text):
+                # Split by Chinese sentences, keeping delimiters.
+                sentences = re.split(r'(?<=。)\s*', text)
+                processed_sentences = []
+                for sentence in sentences:
+                    if (':' in sentence or '：' in sentence) and sentence.strip():
+                        # Split at the colon
+                        parts = re.split(r'(:|：)', sentence, maxsplit=1)
+                        if len(parts) == 3:
+                            # parts[0] is before colon, parts[1] is the colon, parts[2] is after
+                            processed_sentences.append(f'<br><b>{parts[0].strip()}{parts[1]}</b>{parts[2].strip()}')
+                        else:
+                            # If split fails, just append the sentence
+                            processed_sentences.append(sentence.strip())
+                    elif sentence.strip():
+                        processed_sentences.append(sentence.strip())
+                
+                result = ' '.join(processed_sentences).strip()
+                if result.startswith('<br>'):
+                    result = result[4:]
+                return result
 
             for i, page_content in enumerate(pages_content):
                 safe_filename = "".join(x for x in main_title if x.isalnum() or x in " _-").strip()
@@ -122,7 +168,8 @@ async def main():
                 output_path = os.path.join(output_dir, f"{safe_filename}_{i+1}.png")
                 
                 try:
-                    await generate_image(browser, main_title, page_content, output_path)
+                    formatted_content = format_text_for_html(page_content)
+                    await generate_image(browser, main_title, formatted_content, output_path)
                     generated_files.append(output_path)
                 except Exception as e:
                     print(f"Error generating image for page {i+1} from {input_file}: {e}")
