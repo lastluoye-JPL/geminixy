@@ -1,0 +1,12 @@
+# 依赖目录
+venv/
+node_modules/
+
+# 临时文件
+*.pyc
+__pycache__/
+.DS_Store
+
+# 输出文件
+promo_images_*.zip
+generated_images/
